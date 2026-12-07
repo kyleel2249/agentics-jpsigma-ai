@@ -94,8 +94,20 @@ button { font-family: inherit; -webkit-tap-highlight-color: transparent; }
   background: var(--ink-900);
   z-index: 80;
 }
-.boot-mark { color: var(--accent); animation: spin 2.4s linear infinite; }
+/* Splash: the JP Sigma AI logo breathes gently (a spinning logo would turn its wordmark upside down). */
+.boot-logo {
+  width: clamp(120px, 34vw, 180px);
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  box-shadow: 0 0 48px rgba(244, 184, 28, 0.22), 0 0 96px rgba(40, 120, 255, 0.16);
+  animation: boot-breathe 2.4s ease-in-out infinite;
+}
 .boot-text { color: var(--text-dim); font-size: 15px; margin: 0; }
+@keyframes boot-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.04); opacity: 1; }
+}
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- auth gate ---------- */
@@ -775,7 +787,7 @@ button { font-family: inherit; -webkit-tap-highlight-color: transparent; }
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
-  .boot-mark { animation: none; }
+  .boot-logo { animation: none; }
   .caret { opacity: 1; }
 }
 

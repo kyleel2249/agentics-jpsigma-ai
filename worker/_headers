@@ -12,3 +12,12 @@
 
 /boot-guard.js
   Cache-Control: no-cache
+
+/icon-*
+  Cache-Control: public, max-age=604800
+
+/splash-logo*
+  Cache-Control: public, max-age=604800
+
+/favicon.ico
+  Cache-Control: public, max-age=604800

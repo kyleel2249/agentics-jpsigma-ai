@@ -9,17 +9,21 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="icon" href="favicon.ico" sizes="48x48">
+<link rel="icon" href="icon-32.png" type="image/png" sizes="32x32">
+<link rel="icon" href="icon-16.png" type="image/png" sizes="16x16">
+<link rel="icon" href="icon-192.png" type="image/png" sizes="192x192">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preload" as="image" href="splash-logo.webp" imagesrcset="splash-logo.webp 1x, splash-logo@2x.webp 2x" fetchpriority="high">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <a class="skip-link" href="#composer-input">Skip to prompt input</a>
 
 <div id="boot" class="boot" role="status" aria-live="polite">
-  <div class="boot-mark" aria-hidden="true">
-    <svg viewBox="0 0 48 48" width="40" height="40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-      <path d="M24 6v9M24 33v9M6 24h9M33 24h9M11.3 11.3l6.4 6.4M30.3 30.3l6.4 6.4M36.7 11.3l-6.4 6.4M17.7 30.3l-6.4 6.4"/>
-    </svg>
-  </div>
+  <img class="boot-logo" src="splash-logo.webp" srcset="splash-logo.webp 1x, splash-logo@2x.webp 2x"
+       width="160" height="160" alt="JP Sigma AI" decoding="async" fetchpriority="high">
   <p class="boot-text">Connecting to the session</p>
 </div>
 

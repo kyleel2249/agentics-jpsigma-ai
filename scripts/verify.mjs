@@ -30,8 +30,24 @@ for (const f of [...jsFiles(join(root, "worker")), ...jsFiles(join(root, "script
 
 /* 2. index.html references only files that exist, and loads app.js last. */
 const html = read("index.html");
-const local = [...html.matchAll(/(?:src|href)="([^":#?]+\.(?:js|css|svg|png|webmanifest))"/g)].map((m) => m[1]);
+const local = [...html.matchAll(/(?:src|href)="([^":#?]+\.(?:js|css|svg|png|ico|webp|webmanifest))"/g)].map((m) => m[1]);
 local.forEach((f) => ok(existsSync(w(f)), `index.html references missing file ${f}`));
+for (const m of html.matchAll(/(?:srcset|imagesrcset)="([^"]+)"/g))
+  m[1].split(",").map((s) => s.trim().split(/\s+/)[0]).forEach((f) => ok(existsSync(w(f)), `index.html srcset references missing file ${f}`));
+
+/* Branding: a favicon, a touch icon, and a manifest whose icons exist at their declared size. */
+ok(/rel="icon"[^>]*href="favicon\.ico"/.test(html), "index.html has no favicon.ico link");
+ok(/rel="apple-touch-icon"/.test(html), "index.html has no apple-touch-icon link");
+ok(/<img[^>]*class="boot-logo"/.test(html), "the boot (splash) screen has no logo image");
+const pngSize = (f) => { const b = readFileSync(w(f)); return b.readUInt32BE(0) === 0x89504e47 ? [b.readUInt32BE(16), b.readUInt32BE(20)] : null; };
+try {
+  const manifest = JSON.parse(read("manifest.webmanifest"));
+  ok(manifest.icons && manifest.icons.some((i) => i.purpose === "maskable"), "manifest.webmanifest needs a maskable icon");
+  (manifest.icons || []).forEach((i) => {
+    ok(existsSync(w(i.src)), `manifest icon ${i.src} is missing`);
+    if (existsSync(w(i.src))) ok(String(pngSize(i.src)) === i.sizes.split("x").join(","), `manifest icon ${i.src} is not ${i.sizes}`);
+  });
+} catch (e) { fail("manifest.webmanifest is missing or not valid JSON: " + e.message); }
 const scripts = [...html.matchAll(/<script[^>]*src="([^"]+)"/g)].map((m) => m[1]);
 ok(scripts[scripts.length - 1] === "app.js", "app.js must be the last script in index.html");
 
