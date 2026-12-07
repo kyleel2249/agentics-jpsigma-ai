@@ -1,488 +1,305 @@
 /**
- * Cloudflare Worker proxy for Sigma Parallel.
+ * Sigma Parallel Worker: holds the provider keys, serves the API (and the web app as assets).
  *
- * Routes
- *   OPTIONS *                     preflight
- *   GET  /api/health              liveness, no auth
- *   GET  /api/status              per-provider key pool health (auth)
- *   POST /api/chat                fan one agent call out, stream normalised SSE (auth)
+ *   OPTIONS *            preflight
+ *   GET  /api/health     liveness, no auth
+ *   GET  /api/status     models and key pool health per provider (auth)
+ *   POST /api/chat       one agent call, streamed as normalised SSE (auth)
  *
- * Provider keys live only in Worker secrets (CLAUDE_KEYS, GROK_KEYS, OPENAI_KEYS,
- * GEMINI_KEYS, PERPLEXITY_KEYS), each a comma separated list. The client only
- * ever receives reply text and coarse health, never a key.
+ * Auth is a Firebase ID token, or the ACCESS_CODE secret (16+ characters) for no-account mode.
+ * Provider keys are comma separated Worker secrets and never leave the Worker.
  */
+import { PROVIDERS } from "./providers.js";
+import { PROMPT_VERSION, systemPrompt } from "./prompts.js";
 
-const PROVIDER_ORDER = ["claude", "grok", "openai", "gemini", "perplexity"];
+const ORDER = Object.keys(PROVIDERS);
+const APK_ORIGIN = "https://appassets.androidplatform.net";
+const MAX_MESSAGE = 12000;
+const MAX_TOTAL = 80000;
+const MAX_MESSAGES = 60;
 
-const PROVIDER_DEFS = {
-  claude: {
-    label: "Claude",
-    env: "CLAUDE_KEYS",
-    model: "claude-sonnet-4-20250514",
-    url: "https://api.anthropic.com/v1/messages",
-    buildHeaders: (key) => ({
-      "x-api-key": key,
-      "anthropic-version": "2023-06-01",
-      "content-type": "application/json",
-      "accept": "text/event-stream"
-    }),
-    buildBody: (model, messages) => ({
-      model,
-      max_tokens: 2048,
-      stream: true,
-      system: systemOf(messages),
-      messages: stripSystem(messages).map((m) => ({ role: m.role, content: m.content }))
-    }),
-    parseEvent: parseClaudeEvent
-  },
-  grok: {
-    label: "Grok",
-    env: "GROK_KEYS",
-    model: "grok-3",
-    url: "https://api.x.ai/v1/chat/completions",
-    buildHeaders: (key) => ({
-      "authorization": "Bearer " + key,
-      "content-type": "application/json",
-      "accept": "text/event-stream"
-    }),
-    buildBody: (model, messages) => openAiBody(model, messages),
-    parseEvent: parseOpenAiEvent
-  },
-  openai: {
-    label: "ChatGPT",
-    env: "OPENAI_KEYS",
-    model: "gpt-4.1",
-    url: "https://api.openai.com/v1/chat/completions",
-    buildHeaders: (key) => ({
-      "authorization": "Bearer " + key,
-      "content-type": "application/json",
-      "accept": "text/event-stream"
-    }),
-    buildBody: (model, messages) => openAiBody(model, messages),
-    parseEvent: parseOpenAiEvent
-  },
-  gemini: {
-    label: "Gemini",
-    env: "GEMINI_KEYS",
-    model: "gemini-2.5-flash",
-    url: (model, key) =>
-      "https://generativelanguage.googleapis.com/v1beta/models/" +
-      encodeURIComponent(model) +
-      ":streamGenerateContent?alt=sse&key=" +
-      encodeURIComponent(key),
-    buildHeaders: () => ({
-      "content-type": "application/json",
-      "accept": "text/event-stream"
-    }),
-    buildBody: (model, messages) => ({
-      systemInstruction: systemOf(messages)
-        ? { parts: [{ text: systemOf(messages) }] }
-        : undefined,
-      contents: stripSystem(messages).map((m) => ({
-        role: m.role === "assistant" ? "model" : "user",
-        parts: [{ text: m.content }]
-      }))
-    }),
-    parseEvent: parseGeminiEvent
-  },
-  perplexity: {
-    label: "Perplexity",
-    env: "PERPLEXITY_KEYS",
-    model: "sonar-pro",
-    url: "https://api.perplexity.ai/chat/completions",
-    buildHeaders: (key) => ({
-      "authorization": "Bearer " + key,
-      "content-type": "application/json",
-      "accept": "text/event-stream"
-    }),
-    buildBody: (model, messages) => openAiBody(model, messages),
-    parseEvent: parseOpenAiEvent
-  }
+const list = (value) => String(value || "").split(",").map((s) => s.trim()).filter(Boolean);
+const modelsFor = (env, id) => {
+  const custom = list(env[PROVIDERS[id].modelsEnv]);
+  return custom.length ? custom : PROVIDERS[id].models;
 };
 
-const SYSTEM_PROMPT =
-  "You are one of five assistants answering the same prompt in parallel. " +
-  "Answer directly and in your own voice. Keep the reply under 220 words unless the prompt demands code.";
-
-function systemOf(messages) {
-  const found = messages.find((m) => m.role === "system");
-  return found ? found.content : SYSTEM_PROMPT;
-}
-
-function stripSystem(messages) {
-  const rest = messages.filter((m) => m.role !== "system");
-  return rest.length ? rest : [{ role: "user", content: "" }];
-}
-
-function openAiBody(model, messages) {
-  const all = messages.some((m) => m.role === "system")
-    ? messages
-    : [{ role: "system", content: SYSTEM_PROMPT }].concat(messages);
-  return { model, messages: all, stream: true, max_tokens: 2048 };
-}
-
-/* ---------- provider stream parsers: return { text, done } ---------- */
-function parseClaudeEvent(payload) {
-  const type = payload.type;
-  if (type === "content_block_delta" && payload.delta && payload.delta.text) {
-    return { text: payload.delta.text, done: false };
-  }
-  if (type === "message_stop") return { text: "", done: true };
-  return null;
-}
-
-function parseOpenAiEvent(payload) {
-  const choice = payload.choices && payload.choices[0];
-  if (!choice) return null;
-  const text = (choice.delta && choice.delta.content) || "";
-  return { text, done: choice.finish_reason === "stop" };
-}
-
-function parseGeminiEvent(payload) {
-  const candidate = payload.candidates && payload.candidates[0];
-  if (!candidate) return null;
-  const parts = (candidate.content && candidate.content.parts) || [];
-  const text = parts.map((p) => p.text || "").join("");
-  return { text, done: Boolean(candidate.finishReason) };
-}
-
-/* ---------- key pool ---------- */
+/* ---------- key pool (per Worker isolate) ---------- */
 const pools = new Map();
 
-function nowMs() {
-  return Date.now();
-}
-
-function loadPool(env, providerId) {
-  const def = PROVIDER_DEFS[providerId];
-  const raw = env[def.env] || "";
-  const keys = raw.split(",").map((k) => k.trim()).filter(Boolean);
-  const existing = pools.get(providerId);
-  if (existing && existing.raw === raw) return existing;
-  const pool = {
-    raw,
-    entries: keys.map((key, index) => ({
-      index,
-      key,
-      cooldownUntil: 0,
-      failures: 0,
-      successes: 0,
-      lastUsedAt: 0,
-      lastError: null
-    })),
-    cursor: existing ? existing.cursor : 0
-  };
-  pools.set(providerId, pool);
+function poolFor(env, id) {
+  const raw = env[PROVIDERS[id].env] || "";
+  let pool = pools.get(id);
+  if (!pool || pool.raw !== raw) {
+    pool = { raw, entries: list(raw).map((key, index) => ({ index, key, cooldownUntil: 0, failures: 0, lastUsedAt: 0 })) };
+    pools.set(id, pool);
+  }
   return pool;
 }
 
-function pickEntry(pool) {
-  const t = nowMs();
-  const usable = pool.entries.filter((e) => e.cooldownUntil <= t);
-  if (!usable.length) return null;
-  usable.sort((a, b) => {
-    if (a.failures !== b.failures) return a.failures - b.failures;
-    return a.lastUsedAt - b.lastUsedAt;
-  });
-  return usable[0];
+function pickKey(pool, tried) {
+  const now = Date.now();
+  return pool.entries
+    .filter((e) => e.cooldownUntil <= now && !tried.has(e.index))
+    .sort((a, b) => a.failures - b.failures || a.lastUsedAt - b.lastUsedAt)[0] || null;
 }
 
-function markFailure(entry, status, message) {
+function coolDown(entry, status) {
   entry.failures += 1;
-  entry.lastError = message || ("HTTP " + status);
-  const backoff = status === 429 ? 30000 : status >= 500 ? 15000 : 5000;
-  entry.cooldownUntil = nowMs() + backoff * Math.min(entry.failures, 4);
+  const base = status === 429 ? 30000 : status === 401 || status === 403 ? 60000 : 15000;
+  entry.cooldownUntil = Date.now() + base * Math.min(entry.failures, 4);
 }
 
-function markSuccess(entry) {
-  entry.successes += 1;
-  entry.failures = 0;
-  entry.cooldownUntil = 0;
-  entry.lastUsedAt = nowMs();
-  entry.lastError = null;
+/* Only these mean "try another key". A 400 or 404 is the request's fault, not the key's. */
+const keyFault = (status) => [401, 402, 403, 408, 429].includes(status) || status >= 500;
+
+/* ---------- rate limiting (per isolate; add a Cloudflare rate limit rule for a global cap) ---------- */
+const hits = new Map();
+
+function allow(bucket, limit) {
+  const now = Date.now();
+  const recent = (hits.get(bucket) || []).filter((t) => now - t < 60000);
+  if (recent.length >= limit) { hits.set(bucket, recent); return false; }
+  recent.push(now);
+  hits.set(bucket, recent);
+  if (hits.size > 5000) hits.clear();
+  return true;
 }
 
 /* ---------- auth ---------- */
-async function verifyRequest(request, env) {
-  const header = request.headers.get("Authorization") || "";
-  const token = header.replace(/^Bearer\s+/i, "").trim();
-  if (!token) return { ok: false, status: 401, message: "Missing auth token." };
-  if (!env.FIREBASE_PROJECT_ID) return { ok: false, status: 500, message: "Worker is missing FIREBASE_PROJECT_ID." };
+const sessions = new Map();
+
+async function digest(text) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+}
+
+async function sameSecret(a, b) {
+  const [x, y] = await Promise.all([digest(a), digest(b)]);
+  let diff = 0;
+  for (let i = 0; i < x.length; i += 1) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+async function authenticate(request, env) {
+  const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (!token) return { status: 401, message: "Missing auth token." };
+  const code = String(env.ACCESS_CODE || "");
+  if (code.length >= 16 && (await sameSecret(token, code))) return { uid: "access-code" };
+
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  const rejected = () => allow("fail:" + ip, 20)
+    ? { status: 401, message: "Sign-in or access code was not accepted." }
+    : { status: 429, message: "Too many failed attempts. Wait a minute." };
+
+  if (token.split(".").length !== 3) return rejected();
+  if (!env.FIREBASE_PROJECT_ID || !env.FIREBASE_WEB_API_KEY) {
+    return { status: 500, message: "Worker is missing FIREBASE_PROJECT_ID or FIREBASE_WEB_API_KEY." };
+  }
+  const cacheKey = (await digest(token)).join(".");
+  const cached = sessions.get(cacheKey);
+  if (cached && cached.until > Date.now()) return { uid: cached.uid };
   try {
+    // accounts:lookup only accepts tokens issued for the project that owns this API key.
     const res = await fetch(
-      "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=" +
-        encodeURIComponent(env.FIREBASE_WEB_API_KEY || ""),
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ idToken: token })
-      }
+      "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=" + encodeURIComponent(env.FIREBASE_WEB_API_KEY),
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idToken: token }) }
     );
-    if (!res.ok) return { ok: false, status: 401, message: "Session expired. Sign in again." };
-    const data = await res.json();
-    const user = data && data.users && data.users[0];
-    if (!user) return { ok: false, status: 401, message: "Session expired. Sign in again." };
-    return { ok: true, uid: user.localId, email: user.email || null };
+    const user = res.ok ? ((await res.json()).users || [])[0] : null;
+    if (!user || user.disabled) return rejected();
+    if (sessions.size > 2000) sessions.clear();
+    sessions.set(cacheKey, { uid: user.localId, until: Date.now() + 120000 });
+    return { uid: user.localId };
   } catch (err) {
-    return { ok: false, status: 502, message: "Could not verify the session." };
+    return { status: 502, message: "Could not verify the session." };
   }
 }
 
-/* ---------- CORS ---------- */
+/* ---------- responses ---------- */
 function corsHeaders(env, request) {
   const origin = request.headers.get("Origin") || "";
-  const allowed = (env.ALLOWED_ORIGINS || "")
-    .split(",")
-    .map((o) => o.trim())
-    .filter(Boolean);
-  const allow = allowed.length === 0 || allowed.indexOf(origin) !== -1 ? origin : allowed[0];
-  return {
-    "Access-Control-Allow-Origin": allow || "*",
+  const allowed = [new URL(request.url).origin, APK_ORIGIN, ...list(env.ALLOWED_ORIGINS)];
+  if (env.FIREBASE_PROJECT_ID) {
+    allowed.push(`https://${env.FIREBASE_PROJECT_ID}.web.app`, `https://${env.FIREBASE_PROJECT_ID}.firebaseapp.com`);
+  }
+  const headers = {
     "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type",
     "Access-Control-Max-Age": "86400",
-    "Vary": "Origin"
+    "X-Content-Type-Options": "nosniff",
+    Vary: "Origin"
   };
+  if (allowed.includes(origin)) headers["Access-Control-Allow-Origin"] = origin;
+  return headers;
 }
 
-function json(data, status, extra) {
-  return new Response(JSON.stringify(data), {
-    status: status || 200,
-    headers: Object.assign({ "content-type": "application/json; charset=utf-8" }, extra || {})
+const reply = (data, status, headers) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { ...headers, "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }
+  });
+
+const frame = (event, data) => new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+
+/* Turns the upstream SSE stream into meta / delta / done / error frames. */
+function relay(upstream, provider, info) {
+  const reader = upstream.body.getReader();
+  const decoder = new TextDecoder();
+  const usage = {};
+  const sources = new Map();
+  let buffer = "";
+  let sawText = false;
+  let failure = null;
+
+  function handle(block, controller) {
+    const data = block.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n");
+    if (!data || data === "[DONE]") return;
+    let event;
+    try { event = JSON.parse(data); } catch (err) { return; }
+    const out = provider.parse(event) || {};
+    if (out.error) failure = String(out.error).slice(0, 240);
+    if (out.text) { sawText = true; controller.enqueue(frame("delta", { text: out.text })); }
+    Object.entries(out.usage || {}).forEach(([k, v]) => { if (typeof v === "number") usage[k] = v; });
+    (out.sources || []).forEach((s) => { if (sources.size < 20) sources.set(s.url, s); });
+  }
+
+  return new ReadableStream({
+    start(controller) { controller.enqueue(frame("meta", info)); },
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        buffer += done ? "\n\n" : decoder.decode(value, { stream: true });
+        const blocks = buffer.split(/\r?\n\r?\n/);
+        buffer = blocks.pop();
+        blocks.forEach((b) => handle(b, controller));
+        if (!done && !failure) return;
+        if (failure || !sawText) {
+          controller.enqueue(frame("error", { status: 502, message: failure || "The provider returned no text." }));
+        } else {
+          controller.enqueue(frame("done", { ...info, usage, sources: [...sources.values()] }));
+        }
+        reader.cancel().catch(() => {});
+        controller.close();
+      } catch (err) {
+        controller.enqueue(frame("error", { status: 599, message: "The provider stream broke mid-reply." }));
+        controller.close();
+      }
+    },
+    cancel() { return reader.cancel(); }
   });
 }
 
-/* ---------- streaming helpers ---------- */
-function sseFrame(event, data) {
-  return "event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n";
-}
-
-async function readProviderStream(body, parseEvent, emit) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let sawDone = false;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let split;
-    while ((split = buffer.indexOf("\n\n")) !== -1) {
-      const block = buffer.slice(0, split);
-      buffer = buffer.slice(split + 2);
-      const frames = extractData(block);
-      for (const payload of frames) {
-        if (payload === "[DONE]") {
-          sawDone = true;
-          continue;
-        }
-        let parsed;
-        try { parsed = JSON.parse(payload); } catch (err) { continue; }
-        const out = parseEvent(parsed);
-        if (!out) continue;
-        if (out.text) emit(out.text);
-        if (out.done) sawDone = true;
-      }
-    }
-  }
-  return sawDone;
-}
-
-function extractData(block) {
-  const lines = block.split("\n");
-  const datas = [];
-  let eventName = "";
-  for (const line of lines) {
-    if (line.startsWith("event:")) eventName = line.slice(6).trim();
-    if (line.startsWith("data:")) datas.push(line.slice(5).trim());
-  }
-  if (!datas.length) return [];
-  if (eventName === "ping" || eventName === "message_stop") {
-    return datas;
-  }
-  return datas;
-}
-
-/* ---------- route: /api/chat ---------- */
-async function handleChat(request, env, cors) {
-  let body;
-  try { body = await request.json(); } catch (err) {
-    return json({ message: "Request body must be JSON." }, 400, cors);
-  }
-
-  const providerId = body.agent;
+/* ---------- /api/chat ---------- */
+function validate(body, env) {
+  if (!body || !Object.hasOwn(PROVIDERS, body.agent)) return [400, "Unknown agent."];
+  if (body.model && !modelsFor(env, body.agent).includes(body.model)) return [400, "That model is not enabled for this agent."];
   const messages = body.messages;
-  if (!PROVIDER_DEFS[providerId]) {
-    return json({ message: "Unknown agent: " + String(providerId) }, 400, cors);
-  }
-  if (!Array.isArray(messages) || !messages.length) {
-    return json({ message: "Messages array is required." }, 400, cors);
-  }
+  if (!Array.isArray(messages) || !messages.length || messages.length > MAX_MESSAGES) return [400, "Messages array is required (60 at most)."];
+  let total = 0;
   for (const m of messages) {
-    if (!m || typeof m.content !== "string" || ["user", "assistant", "system"].indexOf(m.role) === -1) {
-      return json({ message: "Each message needs a role and string content." }, 400, cors);
+    if (!m || typeof m.content !== "string" || !["user", "assistant", "system"].includes(m.role)) {
+      return [400, "Each message needs a role and string content."];
     }
-    if (m.content.length > 12000) {
-      return json({ message: "A message is longer than the 12000 character limit." }, 413, cors);
-    }
+    if (m.content.length > MAX_MESSAGE) return [413, "A message is longer than the 12000 character limit."];
+    total += m.content.length;
   }
+  if (total > MAX_TOTAL) return [413, "The conversation is too long to send."];
+  if (!messages.some((m) => m.role === "user")) return [400, "A user message is required."];
+  return null;
+}
 
-  const pool = loadPool(env, providerId);
+async function chat(request, env, cors) {
+  if (Number(request.headers.get("content-length") || 0) > 400000) return reply({ message: "Request is too large." }, 413, cors);
+  let body;
+  try { body = await request.json(); } catch (err) { return reply({ message: "Request body must be JSON." }, 400, cors); }
+  const problem = validate(body, env);
+  if (problem) return reply({ message: problem[1] }, problem[0], cors);
+
+  const id = body.agent;
+  const provider = PROVIDERS[id];
+  const pool = poolFor(env, id);
   if (!pool.entries.length) {
-    return json({
-      status: "unconfigured",
-      message: "No keys are configured for " + PROVIDER_DEFS[providerId].label + ". Add them to the Worker secrets."
-    }, 503, cors);
+    return reply({ status: "unconfigured", message: `No keys are configured for ${provider.label}. Add ${provider.env} to the Worker secrets.` }, 503, cors);
   }
 
-  const def = PROVIDER_DEFS[providerId];
-  const attempted = [];
-  let lastError = null;
+  const model = body.model || modelsFor(env, id)[0];
+  const extra = body.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
+  const system = systemPrompt(body.role, body.length, extra);
+  const messages = body.messages.filter((m) => m.role !== "system").map((m) => ({ role: m.role, content: m.content }));
+  const maxTokens = Math.min(Number(env.MAX_OUTPUT_TOKENS) || 8192, 32000);
 
-  for (let attempt = 0; attempt < pool.entries.length; attempt += 1) {
-    const entry = pickEntry(pool);
-    if (!entry) break;
-    entry.lastUsedAt = nowMs();
-    attempted.push(entry.index);
-
-    const url = typeof def.url === "function" ? def.url(def.model, entry.key) : def.url;
+  const tried = new Set();
+  let last = { status: 429, message: `All ${provider.label} keys are cooling down. Try again shortly.` };
+  let entry;
+  while ((entry = pickKey(pool, tried))) {
+    tried.add(entry.index);
+    entry.lastUsedAt = Date.now();
+    const req = provider.request(model, system, messages, entry.key, maxTokens);
     let upstream;
     try {
-      upstream = await fetch(url, {
-        method: "POST",
-        headers: def.buildHeaders(entry.key),
-        body: JSON.stringify(def.buildBody(def.model, messages))
-      });
+      upstream = await fetch(req.url, { method: "POST", headers: req.headers, body: JSON.stringify(req.body), signal: request.signal });
     } catch (err) {
-      markFailure(entry, 599, "Upstream unreachable.");
-      lastError = { status: 599, message: "Upstream unreachable." };
+      coolDown(entry, 599);
+      last = { status: 502, message: "Upstream unreachable." };
       continue;
     }
-
-    if (!upstream.ok || !upstream.body) {
-      let detail = "";
-      try {
-        const text = await upstream.text();
-        const parsed = JSON.parse(text);
-        detail =
-          (parsed && parsed.error && (parsed.error.message || parsed.error)) ||
-          (parsed && parsed.message) || "";
-        detail = String(detail).slice(0, 240);
-      } catch (err) { detail = ""; }
-      const status = upstream.status;
-      markFailure(entry, status, detail || "HTTP " + status);
-      lastError = {
-        status,
-        message: detail || ("Provider returned HTTP " + status + ".")
-      };
-      continue;
+    if (upstream.ok && upstream.body) {
+      entry.failures = 0;
+      const info = { agent: id, model, keyIndex: entry.index, promptVersion: PROMPT_VERSION };
+      return new Response(relay(upstream, provider, info), {
+        status: 200,
+        headers: { ...cors, "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform" }
+      });
     }
-
-    markSuccess(entry);
-
-    const stream = new ReadableStream({
-      start(controller) {
-        const enc = new TextEncoder();
-        controller.enqueue(enc.encode(sseFrame("meta", {
-          agent: providerId,
-          model: def.model,
-          keyIndex: entry.index
-        })));
-
-        readProviderStream(upstream.body, def.parseEvent, (text) => {
-          controller.enqueue(enc.encode(sseFrame("delta", { text })));
-        })
-          .then(() => {
-            controller.enqueue(enc.encode(sseFrame("done", {
-              agent: providerId,
-              model: def.model,
-              keyIndex: entry.index
-            })));
-            controller.close();
-          })
-          .catch((err) => {
-            markFailure(entry, 599, String(err && err.message ? err.message : err));
-            try {
-              controller.enqueue(enc.encode(sseFrame("error", {
-                status: 599,
-                message: "The provider stream broke mid-reply."
-              })));
-            } catch (e) { /* controller already closed */ }
-            try { controller.close(); } catch (e) { /* already closed */ }
-          });
-      }
-    });
-
-    return new Response(stream, {
-      status: 200,
-      headers: Object.assign({
-        "content-type": "text/event-stream; charset=utf-8",
-        "cache-control": "no-cache, no-transform",
-        "x-accel-buffering": "no"
-      }, cors)
-    });
+    let detail = "";
+    try {
+      const parsed = JSON.parse(await upstream.text());
+      detail = String((parsed.error && (parsed.error.message || parsed.error)) || parsed.message || "").slice(0, 240);
+    } catch (err) { /* not JSON */ }
+    // Never echo a key back, even if a provider quotes it in an error.
+    detail = detail.split(entry.key).join("[key]");
+    last = { status: upstream.status, message: detail || `Provider returned HTTP ${upstream.status}.` };
+    console.warn(JSON.stringify({ event: "provider_error", provider: id, model, status: upstream.status, keyIndex: entry.index }));
+    if (!keyFault(upstream.status)) break;
+    coolDown(entry, upstream.status);
   }
-
-  const detail = lastError || { status: 503, message: "No healthy key available." };
-  return json({
-    status: "failed",
-    message: detail.message,
-    attemptedKeys: attempted.length
-  }, detail.status >= 400 && detail.status < 600 ? detail.status : 502, cors);
+  // A provider's 401 must not look like the user's own session expiring.
+  const status = last.status === 401 || last.status === 403 ? 502 : last.status;
+  return reply({ status: "failed", message: last.message, attemptedKeys: tried.size }, status, cors);
 }
 
-/* ---------- route: /api/status ---------- */
-function handleStatus(env, cors) {
-  const t = nowMs();
-  const providers = PROVIDER_ORDER.map((id) => {
-    const pool = loadPool(env, id);
-    const total = pool.entries.length;
-    const healthy = pool.entries.filter((e) => e.cooldownUntil <= t).length;
+function status(env, cors) {
+  const now = Date.now();
+  const providers = ORDER.map((id) => {
+    const pool = poolFor(env, id);
+    const models = modelsFor(env, id);
+    const keys = pool.entries.length;
+    const healthy = pool.entries.filter((e) => e.cooldownUntil <= now).length;
     return {
-      id,
-      label: PROVIDER_DEFS[id].label,
-      model: PROVIDER_DEFS[id].model,
-      keys: total,
-      healthy,
-      cooling: total - healthy,
-      state: total === 0 ? "unconfigured" : healthy === 0 ? "cooling" : "ready"
+      id, label: PROVIDERS[id].label, model: models[0], models, keys, healthy, cooling: keys - healthy,
+      state: keys === 0 ? "unconfigured" : healthy === 0 ? "cooling" : "ready"
     };
   });
-  return json({ checkedAt: t, providers }, 200, cors);
+  return reply({ checkedAt: now, promptVersion: PROMPT_VERSION, providers }, 200, cors);
 }
 
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url);
+    const { pathname } = new URL(request.url);
     const cors = corsHeaders(env, request);
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
 
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: cors });
+    if (pathname === "/api/health") {
+      return reply({ ok: true, providers: ORDER.map((id) => ({ id, keys: poolFor(env, id).entries.length })) }, 200, cors);
     }
+    const isChat = request.method === "POST" && pathname === "/api/chat";
+    const isStatus = request.method === "GET" && pathname === "/api/status";
+    if (!isChat && !isStatus) return reply({ message: "Not found." }, 404, cors);
 
-    if (url.pathname === "/api/health") {
-      return json({
-        ok: true,
-        providers: PROVIDER_ORDER.map((id) => ({
-          id,
-          keys: loadPool(env, id).entries.length
-        }))
-      }, 200, cors);
+    const auth = await authenticate(request, env);
+    if (!auth.uid) return reply({ message: auth.message }, auth.status, cors);
+    if (!allow("user:" + auth.uid, Number(env.RATE_LIMIT_PER_MIN) || 90)) {
+      return reply({ message: "Rate limit reached. Wait a minute and try again." }, 429, cors);
     }
-
-    if (request.method === "POST" && url.pathname === "/api/chat") {
-      const auth = await verifyRequest(request, env);
-      if (!auth.ok) return json({ message: auth.message }, auth.status, cors);
-      return handleChat(request, env, cors);
-    }
-
-    if (request.method === "GET" && url.pathname === "/api/status") {
-      const auth = await verifyRequest(request, env);
-      if (!auth.ok) return json({ message: auth.message }, auth.status, cors);
-      return handleStatus(env, cors);
-    }
-
-    return json({ message: "Not found." }, 404, cors);
+    return isChat ? chat(request, env, cors) : status(env, cors);
   }
 };
