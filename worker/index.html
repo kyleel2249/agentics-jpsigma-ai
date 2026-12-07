@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141a1f">
+<title>Sigma Parallel - one prompt, five agents</title>
+<meta name="description" content="Send one prompt to Claude, Grok, ChatGPT, Gemini and Perplexity at once. Compare replies side by side, then continue with any agent.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip-link" href="#composer-input">Skip to prompt input</a>
+
+<div id="boot" class="boot" role="status" aria-live="polite">
+  <div class="boot-mark" aria-hidden="true">
+    <svg viewBox="0 0 48 48" width="40" height="40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+      <path d="M24 6v9M24 33v9M6 24h9M33 24h9M11.3 11.3l6.4 6.4M30.3 30.3l6.4 6.4M36.7 11.3l-6.4 6.4M17.7 30.3l-6.4 6.4"/>
+    </svg>
+  </div>
+  <p class="boot-text">Connecting to the session</p>
+</div>
+
+<div id="auth-gate" class="gate" hidden>
+  <div class="gate-panel">
+    <span class="gate-mark" aria-hidden="true">
+      <svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+        <path d="M24 6v9M24 33v9M6 24h9M33 24h9M11.3 11.3l6.4 6.4M30.3 30.3l6.4 6.4M36.7 11.3l-6.4 6.4M17.7 30.3l-6.4 6.4"/>
+      </svg>
+    </span>
+    <h1 class="gate-title">One prompt. Five agents.</h1>
+    <p class="gate-sub">Compare Claude, Grok, ChatGPT, Gemini and Perplexity on the same question, then keep talking to whichever answered best.</p>
+    <form id="gate-form" class="gate-form" novalidate>
+      <label class="field-label" for="gate-email">Email address</label>
+      <input id="gate-email" name="email" type="email" inputmode="email" autocomplete="email" required
+             placeholder="you@studio.com" aria-describedby="gate-email-error">
+      <p class="field-error" id="gate-email-error" role="alert" hidden></p>
+      <label class="field-label" for="gate-pass">Password</label>
+      <input id="gate-pass" name="password" type="password" autocomplete="current-password" required
+             minlength="8" placeholder="At least 8 characters" aria-describedby="gate-pass-error">
+      <p class="field-error" id="gate-pass-error" role="alert" hidden></p>
+      <p class="field-error" id="gate-form-error" role="alert" hidden></p>
+      <button type="submit" class="gate-submit" id="gate-submit">Sign in</button>
+      <button type="button" class="gate-switch" id="gate-switch">No account yet? Create one</button>
+    </form>
+  </div>
+  <div class="gate-art" aria-hidden="true">
+    <svg viewBox="0 0 360 200" width="100%" height="100%" fill="none" preserveAspectRatio="xMidYMid slice">
+      <g stroke="#3f8f7a" stroke-width="1.6" opacity="0.55">
+        <path d="M180 24v30M180 92v14M60 66v18M300 66v18M60 100h-28M300 100h28"/>
+        <path d="M180 54H60v12M180 54h120v12M300 100v16M60 100v16"/>
+      </g>
+      <g fill="#3f8f7a">
+        <circle cx="180" cy="18" r="6"/>
+        <circle cx="32" cy="100" r="5"/>
+        <circle cx="328" cy="100" r="5"/>
+        <circle cx="60" cy="122" r="5"/>
+        <circle cx="300" cy="122" r="5"/>
+      </g>
+      <g fill="#8fa2a8">
+        <rect x="120" y="140" width="120" height="6" rx="3" opacity="0.5"/>
+        <rect x="140" y="156" width="80" height="6" rx="3" opacity="0.32"/>
+        <rect x="156" y="172" width="48" height="6" rx="3" opacity="0.18"/>
+      </g>
+    </svg>
+  </div>
+</div>
+
+<div id="app" class="app" hidden>
+  <header class="topbar">
+    <button class="topbar-menu" id="sidebar-open" type="button" aria-label="Open conversations" aria-expanded="false" aria-controls="sidebar">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+        <path d="M4 7h16M4 12h11M4 17h16"/>
+      </svg>
+    </button>
+    <div class="topbar-id">
+      <span class="topbar-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+          <path d="M24 6v9M24 33v9M6 24h9M33 24h9M11.3 11.3l6.4 6.4M30.3 30.3l6.4 6.4M36.7 11.3l-6.4 6.4M17.7 30.3l-6.4 6.4"/>
+        </svg>
+      </span>
+      <h1 class="topbar-title" id="conv-title">New thread</h1>
+    </div>
+    <div class="topbar-actions">
+      <button class="icon-btn" id="keys-btn" type="button" aria-label="Provider status" aria-expanded="false" aria-controls="status-sheet">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M15 12v2"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="theme-btn" type="button" aria-label="Toggle contrast" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.5 1.5M16.9 16.9l1.5 1.5M18.4 5.6l-1.5 1.5M7.1 16.9l-1.5 1.5"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <aside class="sidebar" id="sidebar" aria-label="Conversations" aria-hidden="true">
+    <div class="sidebar-head">
+      <p class="sidebar-label">Threads</p>
+      <button class="sidebar-close" id="sidebar-close" type="button" aria-label="Close conversations">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <button class="new-thread" id="new-thread" type="button">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      New thread
+    </button>
+    <ul class="thread-list" id="thread-list"></ul>
+    <div class="sidebar-foot">
+      <p class="sidebar-mail" id="user-email"></p>
+      <button class="link-btn" id="signout" type="button">Sign out</button>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="main">
+    <section class="thread" id="thread" aria-live="polite" aria-label="Conversation">
+
+      <div class="empty" id="empty-state">
+        <div class="empty-art" aria-hidden="true">
+          <svg viewBox="0 0 320 150" width="100%" height="150" fill="none">
+            <path d="M160 8v22" stroke="#3f8f7a" stroke-width="2" stroke-linecap="round"/>
+            <path d="M160 30H40v20M160 30h120v20M40 50v34M280 50v34" stroke="#3f8f7a" stroke-width="1.5" opacity="0.5"/>
+            <path d="M160 30v30" stroke="#3f8f7a" stroke-width="1.5" opacity="0.8"/>
+            <g fill="none" stroke="#8fa2a8" stroke-width="1.4" opacity="0.7">
+              <rect x="14" y="84" width="52" height="40" rx="8"/>
+              <rect x="78" y="84" width="52" height="40" rx="8"/>
+              <rect x="142" y="60" width="52" height="64" rx="8"/>
+              <rect x="206" y="84" width="52" height="40" rx="8"/>
+              <rect x="270" y="84" width="44" height="40" rx="8"/>
+            </g>
+            <circle cx="40" cy="84" r="4" fill="#3f8f7a"/>
+            <circle cx="104" cy="84" r="4" fill="#3f8f7a" opacity="0.7"/>
+            <circle cx="168" cy="60" r="4" fill="#3f8f7a"/>
+            <circle cx="232" cy="84" r="4" fill="#3f8f7a" opacity="0.7"/>
+            <circle cx="292" cy="84" r="4" fill="#3f8f7a" opacity="0.5"/>
+          </svg>
+        </div>
+        <h2 class="empty-title">Nothing asked yet</h2>
+        <p class="empty-copy">Type one prompt below. Every agent answers at the same time and you keep the replies you like.</p>
+        <p class="suggest-label" id="suggest-label">Try one of these</p>
+        <ul class="suggestions" id="suggestions" aria-labelledby="suggest-label"></ul>
+      </div>
+
+      <div class="turns" id="turns"></div>
+
+      <div class="thread-loading" id="thread-loading" hidden>
+        <div class="sk-line w-40"></div>
+        <div class="sk-grid">
+          <div class="sk-card"><div class="sk-line w-30"></div><div class="sk-line"></div><div class="sk-line w-80"></div><div class="sk-line w-60"></div></div>
+          <div class="sk-card"><div class="sk-line w-30"></div><div class="sk-line"></div><div class="sk-line w-80"></div><div class="sk-line w-60"></div></div>
+          <div class="sk-card"><div class="sk-line w-30"></div><div class="sk-line"></div><div class="sk-line w-80"></div><div class="sk-line w-60"></div></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <form class="composer" id="composer" novalidate>
+    <div class="followup-bar" id="followup-bar" hidden>
+      <span class="followup-tag">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 14l6-6M9 8h6v6"/></svg>
+        Reply to <strong id="followup-name">agent</strong> only
+      </span>
+      <button type="button" class="followup-clear" id="followup-clear">Send to all</button>
+    </div>
+    <div class="composer-row">
+      <label class="sr-only" for="composer-input">Your prompt</label>
+      <textarea id="composer-input" name="prompt" rows="1" placeholder="Ask all five agents..."
+                aria-describedby="composer-error" maxlength="4000"></textarea>
+      <button class="send-btn" id="send-btn" type="submit" aria-label="Send prompt to all agents">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13M12 5l7 7-7 7"/></svg>
+      </button>
+    </div>
+    <p class="field-error composer-error" id="composer-error" role="alert" hidden></p>
+  </form>
+
+  <div class="sheet" id="status-sheet" role="dialog" aria-modal="true" aria-labelledby="status-title" hidden>
+    <div class="sheet-grab" aria-hidden="true"></div>
+    <div class="sheet-head">
+      <h2 id="status-title">Provider status</h2>
+      <button class="sheet-close" id="status-close" type="button" aria-label="Close provider status">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <p class="sheet-copy">Key pools live in the Worker. This list shows live health per provider, refreshed on open.</p>
+    <ul class="status-list" id="status-list"></ul>
+    <p class="sheet-note" id="status-note" role="status"></p>
+  </div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://api.agentics.co.za/cdn/agc/runtime.js?plugins=ScrollTrigger"></script>
+<script src="firebase-config.js"></script>
+<script src="providers.js"></script>
+<script src="store.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
