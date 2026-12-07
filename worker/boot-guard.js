@@ -40,13 +40,19 @@
     parent.appendChild(p);
   }
 
+  /* Top-level const bindings in classic scripts are not window properties, so test them by
+     bare identifier with typeof (safe even when the binding does not exist). */
   function missingParts() {
     var list = [];
-    if (typeof window.firebase === "undefined") list.push("Firebase SDK did not load from gstatic.com (network, ad blocker or firewall).");
-    if (typeof window.FIREBASE_CONFIG === "undefined") list.push("firebase-config.js did not load.");
-    if (typeof window.Providers === "undefined") list.push("providers.js did not load.");
-    if (typeof window.Store === "undefined") list.push("store.js did not load.");
+    if (typeof firebase === "undefined") list.push("Firebase SDK did not load from gstatic.com (network, ad blocker or firewall).");
+    if (typeof FIREBASE_CONFIG === "undefined") list.push("firebase-config.js did not load.");
+    if (typeof Providers === "undefined") list.push("providers.js did not load.");
+    if (typeof Store === "undefined") list.push("store.js did not load.");
     return list;
+  }
+
+  function workerBase() {
+    return typeof WORKER_BASE === "string" ? WORKER_BASE.replace(/\/$/, "") : "";
   }
 
   function report() {
@@ -72,7 +78,7 @@
     health.style.cssText = "margin:6px 0;font-size:14px;max-width:34rem;";
     health.textContent = "Checking the proxy...";
     boot.appendChild(health);
-    var base = typeof window.WORKER_BASE === "string" ? window.WORKER_BASE.replace(/\/$/, "") : "";
+    var base = workerBase();
     if (!base) {
       health.textContent = "Proxy address unknown (WORKER_BASE missing).";
     } else {
