@@ -9,9 +9,17 @@ const FIREBASE_CONFIG = {
   appId: "1:000000000000:web:0000000000000000000000"
 };
 
-/* Base URL of the Cloudflare Worker. In production this is a same-origin
-   rewrite handled by the Worker route, but the direct URL works too. */
-const WORKER_BASE = "https://sigma-parallel-proxy.workers.dev";
+/* Base URL of the Cloudflare Worker that proxies the AI providers.
+
+   Leave it EMPTY (the default). `wrangler deploy` publishes this folder as the Worker's static
+   assets, so the page and /api/* share one origin and no address has to be guessed.
+
+   Set a full URL only if you host these static files somewhere else, for example
+   "https://sigma-parallel-proxy.<your-account>.workers.dev". A workers.dev address always has
+   two labels before "workers.dev" (worker name, then your account subdomain); the old value
+   "sigma-parallel-proxy.workers.dev" has one, so it never resolved. Add the site's origin to the
+   Worker's ALLOWED_ORIGINS secret when you use a separate host. */
+const WORKER_BASE = "";
 
 /* Agents dispatched by every broadcast prompt, in display order. */
 const AGENTS = [

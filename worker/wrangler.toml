@@ -1,0 +1,20 @@
+# Sigma Parallel: Cloudflare Worker that proxies the AI providers AND serves the web app.
+#
+# Deploy from this folder:   npx wrangler deploy
+# The app is then at         https://sigma-parallel-proxy.<your-account>.workers.dev
+# and calls /api/* on the same origin, so WORKER_BASE in firebase-config.js stays empty.
+#
+# Secrets are never stored here. Set them once with `npx wrangler secret put <NAME>`:
+#   CLAUDE_KEYS, GROK_KEYS, OPENAI_KEYS, GEMINI_KEYS, PERPLEXITY_KEYS  (comma separated key lists)
+#   FIREBASE_PROJECT_ID, FIREBASE_WEB_API_KEY                           (from the Firebase web app config)
+#   ALLOWED_ORIGINS                                                     (only when the site is hosted elsewhere)
+
+name = "sigma-parallel-proxy"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+# Static files (index.html, app.js, styles...) are served before the Worker runs; anything that
+# is not a file, such as /api/chat, reaches src/index.js. .assetsignore keeps source and
+# secrets out of the public bundle.
+[assets]
+directory = "."

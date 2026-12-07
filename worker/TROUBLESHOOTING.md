@@ -1,25 +1,37 @@
 # Sigma Parallel troubleshooting
 
-## Stuck on "Connecting to the session"
+## "The session could not start"
 
-The boot screen hides only when `app.js` runs and Firebase reports the sign-in state.
-After 10 seconds `boot-guard.js` replaces the spinner text with a diagnostic list.
+The boot screen hides when `app.js` runs and Firebase reports the sign-in state. After 10 seconds
+`boot-guard.js` replaces the spinner with a diagnostic list. Read it top to bottom:
 
-Common causes:
+| Line shown | Meaning | Fix |
+| --- | --- | --- |
+| `Error: Invalid regular expression ... (app.js:1)` or any `SyntaxError` in a script | A script is truncated or corrupted, usually from a partial upload | Run `npm run verify`; it names the file. Restore the file from git history or re-upload it whole |
+| `Firebase SDK did not load from gstatic.com` | Network, ad blocker or firewall | Allow `gstatic.com` and `googleapis.com` |
+| `... did not load` for a project file | The file is missing from the deployment | Check it is in `worker/` and not listed in `.assetsignore` |
+| `Proxy not reachable at ...` | The Worker is not deployed at that address | See below |
+| `Something answered ... but it is not the Worker` | The address serves a plain website, not the Worker | Deploy the Worker, or point `WORKER_BASE` at it |
+| `Proxy answered HTTP 404` | Same as above | Same as above |
 
-1. A third-party script blocking the page. The agentics motion runtime is now loaded
-   after page load by `boot-guard.js`, so it can no longer delay the app.
-2. Firebase SDK blocked or offline (gstatic.com). The diagnostic names it.
-3. Placeholder values in `firebase-config.js`. Sign-in shows a readable error until you
-   paste the real web app config from the Firebase console.
-4. `WORKER_BASE` points at a Worker that does not exist. The diagnostic pings
-   `/api/health` and reports the result.
+### Proxy not reachable
+
+`WORKER_BASE` in `firebase-config.js` should normally be **empty**: `npx wrangler deploy` (run from `worker/`)
+serves the web app and `/api/*` from one origin. If you set a URL, it must be a real one. A workers.dev address
+has two labels before `workers.dev`: `sigma-parallel-proxy.<your-account>.workers.dev`. The address
+`sigma-parallel-proxy.workers.dev` cannot exist.
+
+Open `<your site>/api/health` in a browser. JSON means the Worker is live.
 
 ## Before the app is usable
 
-- Replace every placeholder in `firebase-config.js` (apiKey, messagingSenderId, appId).
-- Set `WORKER_BASE` to your deployed Worker URL (`name.<account>.workers.dev`).
-- Enable Email/Password in Firebase Authentication and add your site domain to Authorized domains.
-- Worker secrets: `CLAUDE_KEYS`, `GROK_KEYS`, `OPENAI_KEYS`, `GEMINI_KEYS`, `PERPLEXITY_KEYS`,
-  `FIREBASE_PROJECT_ID`, `FIREBASE_WEB_API_KEY`, and `ALLOWED_ORIGINS` (your site origin).
+- Replace every placeholder in `firebase-config.js` (`apiKey`, `messagingSenderId`, `appId`) with the web app config from the Firebase console. Until you do, sign-in shows "Firebase is not configured yet".
+- Enable Email/Password in Firebase Authentication and add your site's domain to Authorized domains.
+- Worker secrets: `CLAUDE_KEYS`, `GROK_KEYS`, `OPENAI_KEYS`, `GEMINI_KEYS`, `PERPLEXITY_KEYS`, `FIREBASE_PROJECT_ID`, `FIREBASE_WEB_API_KEY`, and `ALLOWED_ORIGINS` only if the site is hosted on a different origin.
 - Firestore rules must restrict `users/{uid}/**` to the signed-in owner.
+
+## An agent card shows an error
+
+The card shows the provider's status. `429` means every key for that provider is cooling down (the Worker
+retries other keys first); `503 ... No keys are configured` means the secret for that provider is not set;
+`401/403` from a provider means a bad key. The other agents are unaffected, and **Retry** re-asks just that one.

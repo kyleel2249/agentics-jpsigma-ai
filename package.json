@@ -1,0 +1,12 @@
+{
+  "name": "agentics-jpsigma-ai",
+  "private": true,
+  "description": "Sigma Parallel: one prompt, five agents. Cloudflare Worker proxy plus static web app.",
+  "scripts": {
+    "verify": "node scripts/verify.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "check": "node scripts/verify.mjs && node scripts/smoke.mjs",
+    "dev": "cd worker && npx wrangler dev",
+    "deploy": "cd worker && npx wrangler deploy"
+  }
+}

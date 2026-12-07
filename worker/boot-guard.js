@@ -51,8 +51,14 @@
     return list;
   }
 
+  /* "" means same origin (the Worker serves this page), so only a missing constant is "unknown". */
   function workerBase() {
-    return typeof WORKER_BASE === "string" ? WORKER_BASE.replace(/\/$/, "") : "";
+    return typeof WORKER_BASE === "string" ? WORKER_BASE.replace(/\/$/, "") : null;
+  }
+
+  /* workers.dev hosts are name.account.workers.dev; a single label before workers.dev cannot exist. */
+  function looksLikeBareWorkersDev(base) {
+    return /^https?:\/\/[^./]+\.workers\.dev$/i.test(base);
   }
 
   function report() {
@@ -79,14 +85,27 @@
     health.textContent = "Checking the proxy...";
     boot.appendChild(health);
     var base = workerBase();
-    if (!base) {
+    if (base === null) {
       health.textContent = "Proxy address unknown (WORKER_BASE missing).";
     } else {
+      var where = base || location.origin + " (same origin)";
       var ctl = typeof AbortController === "function" ? new AbortController() : null;
       var timer = setTimeout(function () { if (ctl) ctl.abort(); }, 4000);
       fetch(base + "/api/health", ctl ? { signal: ctl.signal } : {})
-        .then(function (r) { clearTimeout(timer); health.textContent = r.ok ? "Proxy reachable at " + base : "Proxy answered HTTP " + r.status + " at " + base; })
-        .catch(function () { clearTimeout(timer); health.textContent = "Proxy not reachable at " + base + ". Check WORKER_BASE in firebase-config.js and that the Worker is deployed."; });
+        .then(function (r) {
+          clearTimeout(timer);
+          var isJson = /json/i.test(r.headers.get("content-type") || "");
+          if (r.ok && isJson) health.textContent = "Proxy reachable at " + where;
+          else if (r.ok) health.textContent = "Something answered at " + where + " but it is not the Worker (no JSON from /api/health). Deploy the Worker, or point WORKER_BASE at it.";
+          else health.textContent = "Proxy answered HTTP " + r.status + " at " + where + ". Deploy the Worker (see worker/TROUBLESHOOTING.md).";
+        })
+        .catch(function () {
+          clearTimeout(timer);
+          health.textContent = "Proxy not reachable at " + where + ". " +
+            (looksLikeBareWorkersDev(base)
+              ? "That address cannot exist: workers.dev hosts look like name.account.workers.dev. Leave WORKER_BASE empty when the Worker serves this page."
+              : "Check WORKER_BASE in firebase-config.js and that the Worker is deployed.");
+        });
     }
 
     var retry = document.createElement("button");

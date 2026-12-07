@@ -1,0 +1,12 @@
+# Everything in this folder is public once deployed, so exclude what must not be.
+src
+node_modules
+.wrangler
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+wrangler.toml
+wrangler.jsonc
+.assetsignore
+*.md

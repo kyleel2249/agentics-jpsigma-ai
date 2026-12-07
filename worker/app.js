@@ -1,4 +1,117 @@
-/.test(line.trim())) {
+/* Sigma Parallel front end.
+   One prompt goes to every agent in AGENTS (firebase-config.js). Replies stream back through the
+   Worker proxy (providers.js) and are saved per user in Firestore (store.js).
+
+   Load order (index.html): boot-guard.js, Firebase compat SDKs, firebase-config.js,
+   providers.js, store.js, app.js. */
+(function () {
+  "use strict";
+
+  /* ---------------- element map ---------------- */
+  const dom = {};
+
+  /* Bound at boot, not at parse time, so the map is complete even if this script is ever
+     loaded before the markup it controls. */
+  function bindDom() {
+    const $ = (id) => document.getElementById(id);
+    Object.assign(dom, {
+      boot: $("boot"),
+      gate: $("auth-gate"),
+      app: $("app"),
+      gateForm: $("gate-form"),
+      gateEmail: $("gate-email"),
+      gatePass: $("gate-pass"),
+      gateEmailError: $("gate-email-error"),
+      gatePassError: $("gate-pass-error"),
+      gateFormError: $("gate-form-error"),
+      gateSubmit: $("gate-submit"),
+      gateSwitch: $("gate-switch"),
+      userEmail: $("user-email"),
+      suggestions: $("suggestions"),
+      threadList: $("thread-list"),
+      emptyState: $("empty-state"),
+      sidebar: $("sidebar"),
+      sidebarOpen: $("sidebar-open"),
+      sidebarClose: $("sidebar-close"),
+      scrim: $("scrim"),
+      threadLoading: $("thread-loading"),
+      convTitle: $("conv-title"),
+      turns: $("turns"),
+      main: $("main"),
+      followupBar: $("followup-bar"),
+      followupName: $("followup-name"),
+      followupClear: $("followup-clear"),
+      input: $("composer-input"),
+      sendBtn: $("send-btn"),
+      composer: $("composer"),
+      composerError: $("composer-error"),
+      keysBtn: $("keys-btn"),
+      themeBtn: $("theme-btn"),
+      signout: $("signout"),
+      newThread: $("new-thread"),
+      statusSheet: $("status-sheet"),
+      statusClose: $("status-close"),
+      statusList: $("status-list"),
+      statusNote: $("status-note")
+    });
+  }
+
+  /* ---------------- state ---------------- */
+  const state = {
+    user: null,
+    authMode: "signin",
+    threads: [],
+    threadsLoaded: false,
+    turns: [],
+    currentThreadId: null,
+    unsubThreads: null,
+    unsubTurns: null,
+    live: new Map(),        // "turnId:agentId" -> streaming snapshot (text, status, error, controller)
+    saveTimers: new Map(),  // "turnId:agentId" -> pending debounced Firestore write
+    target: null,           // agent id when replying to a single agent
+    busy: false
+  };
+
+  /* ---------------- text helpers ---------------- */
+  function escapeHtml(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, (c) => {
+      switch (c) {
+        case "&": return "&amp;";
+        case "<": return "&lt;";
+        case ">": return "&gt;";
+        case '"': return "&quot;";
+        default: return "&#39;";
+      }
+    });
+  }
+
+  /* Inline markdown on already-escaped text: `code`, **bold**, *italic*, [label](https://url).
+     Everything is HTML-escaped first, so model output can never inject markup, and links are
+     limited to http(s). Code spans are parked behind placeholders so their contents stay literal. */
+  function inlineMarkdown(text) {
+    const parked = [];
+    let html = escapeHtml(String(text == null ? "" : text).replace(/\u0000/g, ""))
+      .replace(/`([^`\n]+)`/g, (m, code) => {
+        parked.push("<code>" + code + "</code>");
+        return "\u0000" + (parked.length - 1) + "\u0000";
+      });
+    html = html
+      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[^*])\*([^*\s][^*\n]*?)\*(?!\*)/g, "$1<em>$2</em>")
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
+        '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return html.replace(/\u0000(\d+)\u0000/g, (m, n) => parked[Number(n)] || "");
+  }
+
+  /* Block markdown: fenced code, bullet and numbered lists, headings, paragraphs. A fence that is
+     still open (a reply mid-stream) renders as code to the end of the text. */
+  function renderMarkdown(text) {
+    const lines = String(text == null ? "" : text).replace(/\r\n?/g, "\n").split("\n");
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (/^```/.test(line.trim())) {
         const buf = [];
         i += 1;
         while (i < lines.length && !/^```/.test(lines[i].trim())) {
@@ -134,9 +247,9 @@
     dom.gate.hidden = true;
     dom.app.hidden = false;
     dom.userEmail.textContent = user.email || user.uid;
-    subscribeThreads();
+    state.threadsLoaded = false;
+    subscribeThreads();   // restores the last open thread once the first snapshot arrives
     buildSuggestions();
-    restoreThread();
     dom.input.focus();
   }
 
@@ -166,11 +279,19 @@
       (rows) => {
         state.threads = rows;
         renderThreadList();
+        if (!state.threadsLoaded) {
+          state.threadsLoaded = true;
+          restoreThread();
+        }
       },
       (err) => {
         renderThreadList();
         dom.threadList.innerHTML = '<li class="threads-empty">Could not load threads: ' +
           escapeHtml(err.message || "unknown error") + "</li>";
+        if (!state.threadsLoaded) {
+          state.threadsLoaded = true;
+          restoreThread();
+        }
       }
     );
   }
@@ -213,6 +334,8 @@
   }
 
   function restoreThread() {
+    // The user may already have opened or started a thread while the first snapshot was loading.
+    if (state.currentThreadId) return;
     let last = null;
     try { last = localStorage.getItem("sp.lastThread"); } catch (err) { last = null; }
     if (last && state.threads.some((t) => t.id === last)) {
@@ -492,6 +615,28 @@
     return messages;
   }
 
+  /* The Worker rejects any message over 12000 characters, so clip below that, and keep the
+     history to a size every provider accepts by dropping the oldest messages first. */
+  const MAX_MESSAGE_CHARS = 11900;
+  const MAX_HISTORY_CHARS = 40000;
+
+  /* History for one agent plus the prompt being sent now. historyFor() only returns EARLIER
+     turns, so without this the follow-up question itself was never sent. Consecutive messages
+     with the same role (a failed earlier reply leaves two user messages in a row) are merged
+     because providers expect alternating roles, and the conversation must open with a user turn. */
+  function withPrompt(history, prompt) {
+    const merged = [];
+    history.concat([{ role: "user", content: prompt }]).forEach((m) => {
+      const content = String(m.content || "").slice(0, MAX_MESSAGE_CHARS);
+      const last = merged[merged.length - 1];
+      if (last && last.role === m.role) last.content = (last.content + "\n\n" + content).slice(0, MAX_MESSAGE_CHARS);
+      else merged.push({ role: m.role, content });
+    });
+    const total = () => merged.reduce((n, m) => n + m.content.length, 0);
+    while (merged.length > 1 && (total() > MAX_HISTORY_CHARS || merged[0].role !== "user")) merged.shift();
+    return merged;
+  }
+
   /* ---------------- dispatch ---------------- */
   async function ensureThread(prompt) {
     if (state.currentThreadId) return state.currentThreadId;
@@ -627,12 +772,11 @@
     scrollToBottom();
 
     const jobs = targets.map((agentId) => {
-      let messages;
-      if (targetId) {
-        messages = historyFor(threadId, agentId, index);
-      } else {
-        messages = [{ role: "user", content: prompt }];
-      }
+      // A broadcast asks every agent the same standalone question; a single-agent follow-up
+      // carries that agent's earlier turns plus the new prompt.
+      const messages = targetId
+        ? withPrompt(historyFor(threadId, agentId, index), prompt)
+        : [{ role: "user", content: prompt }];
       return runAgent(threadId, turnId, agentId, messages, null);
     });
 
@@ -646,8 +790,11 @@
     button.textContent = "Retrying...";
     const key = keyFor(turn.id, agentId);
     state.live.delete(key);
-    const messages = historyFor(threadId, agentId, turn.index);
-    if (!messages.length) messages.push({ role: "user", content: turn.prompt });
+    // Same rule as dispatch(): only a single-agent follow-up carries history.
+    const soloFollowUp = AGENTS.length > 1 && (turn.targets || []).length === 1;
+    const messages = soloFollowUp
+      ? withPrompt(historyFor(threadId, agentId, turn.index), turn.prompt)
+      : [{ role: "user", content: turn.prompt }];
     const turnInState = state.turns.find((t) => t.id === turn.id);
     if (turnInState && turnInState.replies && turnInState.replies[agentId]) {
       turnInState.replies[agentId] = { text: "", status: "queued", error: null };
@@ -838,6 +985,7 @@
 
   /* ---------------- boot ---------------- */
   function boot() {
+    bindDom();
     Store.init();
     wireAuth();
     wireShell();
@@ -862,6 +1010,11 @@
         dom.gate.hidden = false;
       }
     }, 8000);
+  }
+
+  // scripts/smoke.mjs sets this hook to exercise the pure helpers outside a browser.
+  if (typeof window.__sigmaTestHook === "function") {
+    window.__sigmaTestHook({ escapeHtml, inlineMarkdown, renderMarkdown, historyFor, withPrompt, state });
   }
 
   if (document.readyState === "loading") {
